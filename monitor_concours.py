@@ -11,6 +11,11 @@ from xml.etree import ElementTree
 STATE_FILE = "seen_concours.json"
 MAX_AGE_DAYS = 14
 
+save_seen(seen)
+    summary_msg = f"✅ <b>تم الفحص بنجاح:</b> {sent_count} إعلان جديد."
+    send_telegram_message(bot_token, chat_id, summary_msg)
+    print(f"تم الفحص. عدد الإشعارات الجديدة المرسلة: {sent_count}")
+
 # كلمات التخصصات المعلوماتية
 TECH_SPECIALTIES = [
     "التنمية المعلوماتية",
