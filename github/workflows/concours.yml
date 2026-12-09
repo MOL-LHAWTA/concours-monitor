@@ -2,8 +2,8 @@ name: Monitor Moroccan Tech Concours
 
 on:
   schedule:
-    - cron: "0 */6 * * *" # كيخدم كل 6 سوايع بتوقيت UTC
-  workflow_dispatch: # باش تقدر تشغلو بيدك وقتما بغيتي من GitHub
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,10 +20,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install PDF & AI dependencies
+        run: pip install --quiet reportlab google-genai
+
       - name: Run monitor script
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CUSTOM_TALAB_ENTITY: ${{ secrets.CUSTOM_TALAB_ENTITY }}
+          APPLICANT_NAME: ${{ secrets.APPLICANT_NAME }}
+          APPLICANT_CIN: ${{ secrets.APPLICANT_CIN }}
+          APPLICANT_ADDRESS: ${{ secrets.APPLICANT_ADDRESS }}
+          APPLICANT_PHONE: ${{ secrets.APPLICANT_PHONE }}
+          APPLICANT_DIPLOMA: ${{ secrets.APPLICANT_DIPLOMA }}
         run: python monitor_concours.py
 
       - name: Save seen concours state
