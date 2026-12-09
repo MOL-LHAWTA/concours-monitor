@@ -108,34 +108,47 @@ def detect_source_label(query):
     return "📌 مصدر رسمي"
 
 
-def ask_gemini_rest(prompt, api_key):
+def def ask_gemini_rest(prompt, api_key):
     if not api_key:
-        return None
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={urllib.parse.quote(api_key)}"
-    )
-    payload = json.dumps(
-        {"contents": [{"parts": [{"text": prompt}]}]}
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            res_data = json.loads(resp.read().decode("utf-8"))
-            candidates = res_data.get("candidates") or []
-            if candidates:
-                parts = ((candidates[0].get("content") or {}).get("parts")) or []
-                txt = "".join(p.get("text", "") for p in parts).strip()
-                if txt:
-                    return re.sub(r"[<>]", "", txt)[:1800]
-    except Exception as e:
-        print(f"خطأ Gemini REST: {e}")
-    return None
+        return "⚠️ خاصك تزيد GEMINI_API_KEY فـ Secrets."
+
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    last_error = "خطأ غير معروف"
+
+    for model_name in models:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={urllib.parse.quote(api_key)}"
+        )
+        payload = json.dumps(
+            {"contents": [{"parts": [{"text": prompt}]}]}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                res_data = json.loads(resp.read().decode("utf-8"))
+                candidates = res_data.get("candidates") or []
+                if candidates:
+                    parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                    txt = "".join(p.get("text", "") for p in parts).strip()
+                    if txt:
+                        return re.sub(r"[<>]", "", txt)[:1800]
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_error = f"HTTP {e.code} ({model_name}): {err_body[:200]}"
+            print(last_error)
+        except Exception as e:
+            last_error = f"{model_name}: {e}"
+            print(last_error)
+
+    return f"⚠️ تعذر الرد من AI:\n{re.sub(r'[<>]', '', last_error)}"
+
+
 
 
 def send_telegram_message(token, chat_id, message, retries=3):
