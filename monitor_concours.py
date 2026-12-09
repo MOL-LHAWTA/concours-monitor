@@ -10,18 +10,22 @@ import urllib.request
 from xml.etree import ElementTree
 
 STATE_FILE = "seen_concours.json"
-MAX_AGE_DAYS = 21
+MAX_AGE_DAYS = 45
 
-OLD_YEAR_MARKERS = ["2020", "2021", "2022", "2023", "2024", "2025"]
+OLD_YEAR_MARKERS = ["2019", "2020", "2021", "2022", "2023", "2024"]
 
-# المصادر الثلاثة الحصرية فقط
 SEARCH_QUERIES = [
-    # 1. بوابة التشغيل العمومي
-    'site:emploi-public.ma ("تقني من الدرجة الثالثة" OR "technicien 3ème grade" OR "مباراة") when:21d',
-    # 2. البوابة الرسمية للجماعات الترابية
-    'site:collectivites-territoriales.gov.ma ("تقني من الدرجة الثالثة" OR "مباراة" OR "تقني") when:21d',
-    # 3. Indeed المغرب (تطوير معلوميات)
-    'site:ma.indeed.com ("développeur" OR "développement informatique" OR "web developer" OR "fullstack") when:21d',
+    # بوابة التشغيل العمومي
+    'site:emploi-public.ma "تقني من الدرجة الثالثة"',
+    'site:emploi-public.ma "تقني"',
+    'site:emploi-public.ma "مباراة"',
+    # البوابة الرسمية للجماعات الترابية
+    'site:collectivites-territoriales.gov.ma "تقني من الدرجة الثالثة"',
+    'site:collectivites-territoriales.gov.ma "تقني"',
+    'site:collectivites-territoriales.gov.ma "مباراة"',
+    # Indeed المغرب (تطوير معلوميات)
+    'site:ma.indeed.com ("développeur" OR "developer" OR "fullstack" OR "full stack")',
+    'site:ma.indeed.com ("développement" OR "informatique" OR "software" OR "web")',
 ]
 
 SPECIALTY_HINTS = [
@@ -35,6 +39,7 @@ SPECIALTY_HINTS = [
     ("web developer", "Web Developer"),
     ("fullstack", "Full Stack"),
     ("full stack", "Full Stack"),
+    ("software", "Software"),
     ("informatique", "Informatique"),
 ]
 
@@ -63,20 +68,20 @@ def normalize_key(item):
     return f"{item['link'].strip()}|{clean_title}"
 
 
-def is_recent_21_days(pub_date_str, title, max_days=MAX_AGE_DAYS):
+def is_valid_freshness(pub_date_str, title, max_days=MAX_AGE_DAYS):
     if any(yr in title for yr in OLD_YEAR_MARKERS):
         return False
     if not pub_date_str:
-        return False
+        return True
     try:
         dt = parsedate_to_datetime(pub_date_str)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         now = datetime.now(timezone.utc)
         age_days = (now - dt).total_seconds() / 86400.0
-        return 0 <= age_days <= max_days
+        return age_days <= max_days
     except Exception:
-        return False
+        return True
 
 
 def detect_specialty(title):
@@ -104,7 +109,7 @@ def fetch_rss_items(query):
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/7.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/8.0)"},
     )
     with urllib.request.urlopen(req, timeout=18) as resp:
         xml_data = resp.read()
@@ -178,7 +183,7 @@ def main():
                     uid = normalize_key(item)
                     if uid in seen:
                         continue
-                    if not is_recent_21_days(item["pubDate"], item["title"], MAX_AGE_DAYS):
+                    if not is_valid_freshness(item["pubDate"], item["title"], MAX_AGE_DAYS):
                         continue
 
                     seen.add(uid)
@@ -202,12 +207,12 @@ def main():
             f"{entry['source']}\n"
             f"🎯 <b>التخصص:</b> {entry['specialty']}\n\n"
             f"📝 <b>العنوان:</b> {safe_title}\n"
-            f"🗓️ <b>التاريخ:</b> {entry['pubDate']}\n"
+            f"🗓️ <b>التاريخ:</b> {entry['pubDate'] or 'غير محدد'}\n"
             f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>"
         )
         if send_telegram_message(bot_token, chat_id, msg):
             sent_count += 1
-            time.sleep(0.25)
+            time.sleep(0.2)
         else:
             seen.discard(entry["uid"])
 
@@ -215,7 +220,7 @@ def main():
     elapsed = round(time.time() - start_time, 2)
 
     summary = (
-        "⚡ <b>تقرير الفحص الحصري (آخر 21 يوم)</b>\n"
+        "⚡ <b>تقرير الفحص الكامل (المصادر الثلاثة)</b>\n"
         f"• النتائج المجلوبة: {total_found}\n"
         f"• إشعارات جديدة مرسلة: {sent_count}\n"
         f"• مدة التنفيذ: {elapsed}s"
