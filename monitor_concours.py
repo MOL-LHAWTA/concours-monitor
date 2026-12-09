@@ -4,26 +4,28 @@ from email.utils import parsedate_to_datetime
 import json
 import os
 import re
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 from xml.etree import ElementTree
 
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
+
 STATE_FILE = "seen_concours.json"
 MAX_AGE_DAYS = 45
-
 OLD_YEAR_MARKERS = ["2019", "2020", "2021", "2022", "2023", "2024"]
 
 SEARCH_QUERIES = [
-    # بوابة التشغيل العمومي
     'site:emploi-public.ma "تقني من الدرجة الثالثة"',
     'site:emploi-public.ma "تقني"',
     'site:emploi-public.ma "مباراة"',
-    # البوابة الرسمية للجماعات الترابية
     'site:collectivites-territoriales.gov.ma "تقني من الدرجة الثالثة"',
     'site:collectivites-territoriales.gov.ma "تقني"',
     'site:collectivites-territoriales.gov.ma "مباراة"',
-    # Indeed المغرب (تطوير معلوميات)
     'site:ma.indeed.com ("développeur" OR "developer" OR "fullstack" OR "full stack")',
     'site:ma.indeed.com ("développement" OR "informatique" OR "software" OR "web")',
 ]
@@ -104,12 +106,118 @@ def detect_source_label(query):
     return "📌 مصدر رسمي"
 
 
+def ai_enrich_title(title, api_key):
+    """تحليل سريع اختياري بـ Gemini API إذا توفر المفتاح."""
+    if not api_key:
+        return None
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=api_key)
+        prompt = (
+            "حلل هذا العنوان الوظيفي/الإداري باختصار شديد (سطرين كحد أقصى بالعربية):\n"
+            f"العنوان: {title}\n"
+            "اذكر: الفئة (مباراة عمومية تقني 3 أو عرض شركة) + التخصص المحتمل."
+        )
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        txt = (resp.text or "").strip()
+        return txt if txt else None
+    except Exception:
+        return None
+
+
+def _register_font_if_available():
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                pdfmetrics.registerFont(TTFont("AppFont", path))
+                return "AppFont"
+            except Exception:
+                pass
+    return "Helvetica"
+
+
+def generate_talab_pdf(entity_name, output_path):
+    """توليد طلب خطي رسمي بصيغة A4 نظيف مع مكان التوقيع."""
+    applicant_name = os.environ.get("APPLICANT_NAME", "الاسم الكامل للمترشح").strip()
+    applicant_cin = os.environ.get("APPLICANT_CIN", "رقم البطاقة الوطنية").strip()
+    applicant_address = os.environ.get("APPLICANT_ADDRESS", "العنوان الكامل").strip()
+    applicant_phone = os.environ.get("APPLICANT_PHONE", "رقم الهاتف").strip()
+    applicant_diploma = os.environ.get(
+        "APPLICANT_DIPLOMA", "دبلوم التقني - تخصص الإعلاميات / التنمية المعلوماتية"
+    ).strip()
+
+    font_name = _register_font_if_available()
+    c = canvas.Canvas(output_path, pagesize=A4)
+    width, height = A4
+
+    margin_x = 55
+    y = height - 65
+
+    c.setFont(font_name, 11)
+    c.drawString(margin_x, y, f"المترشح: {applicant_name}")
+    y -= 18
+    c.drawString(margin_x, y, f"رقم ب.ت.و: {applicant_cin}")
+    y -= 18
+    c.drawString(margin_x, y, f"العنوان: {applicant_address}")
+    y -= 18
+    c.drawString(margin_x, y, f"الهاتف: {applicant_phone}")
+
+    y -= 35
+    c.setFont(font_name, 12)
+    c.drawRightString(width - margin_x, y, f"إلى السيد(ة): {entity_name}")
+
+    y -= 35
+    c.setFont(font_name, 13)
+    c.drawCentredString(width / 2.0, y, "الموضوع: طلب الترشيح لمباراة توظيف تقني من الدرجة الثالثة")
+
+    y -= 32
+    c.setFont(font_name, 11)
+    body_lines = [
+        "سلام تام بوجود مولانا الإمام،",
+        "",
+        "وبعد، يشرفني أن أتقدم إلى سيادتكم بطلبي هذا قصد المشاركة في المباراة المفتوحة",
+        "لتوظيف تقني من الدرجة الثالثة (تخصص الإعلاميات / التنمية المعلوماتية)،",
+        f"وذلك بالمصلحة / الإدارة: {entity_name}.",
+        "",
+        f"وأحيطكم علماً أنني حاصل على: {applicant_diploma}، وأتوفر على المؤهلات التقنية",
+        "والعملية المطلوبة لشغل هذا المنصب بكل جدية وانضباط.",
+        "",
+        "وتجدون رفقة هذا الطلب الوثائق المطلوبة في ملف الترشيح.",
+        "",
+        "وفي انتظار ردكم الكريم، تفضلوا بقبول أسمى عبارات الاحترام والتقدير.",
+    ]
+
+    for line in body_lines:
+        if line == "":
+            y -= 10
+            continue
+        c.drawRightString(width - margin_x, y, line)
+        y -= 18
+
+    y -= 35
+    c.setFont(font_name, 11)
+    c.drawRightString(width - margin_x - 30, y, "الإمضاء:")
+    y -= 45
+    c.line(width - margin_x - 160, y, width - margin_x, y)
+
+    c.showPage()
+    c.save()
+
+
 def fetch_rss_items(query):
     encoded_q = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/8.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/9.0)"},
     )
     with urllib.request.urlopen(req, timeout=18) as resp:
         xml_data = resp.read()
@@ -160,13 +268,70 @@ def send_telegram_message(token, chat_id, message, retries=3):
     return False
 
 
+def send_telegram_document(token, chat_id, file_path, caption, retries=3):
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
+
+    with open(file_path, "rb") as f:
+        file_bytes = f.read()
+
+    filename = os.path.basename(file_path)
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode(
+            "utf-8"
+        ),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode(
+            "utf-8"
+        ),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\nContent-Type: application/pdf\r\n\r\n".encode(
+            "utf-8"
+        ),
+        file_bytes,
+        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body = b"".join(parts)
+
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                method="POST",
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "User-Agent": "Mozilla/5.0",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return resp.status == 200
+        except Exception as e:
+            print(f"محاولة {attempt}/{retries} لإرسال PDF فاشلة: {e}")
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    return False
+
+
 def main():
     start_time = time.time()
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    custom_entity = os.environ.get("CUSTOM_TALAB_ENTITY", "").strip()
 
     if not bot_token or not chat_id:
         raise ValueError("خاصك تضيف TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID فـ Secrets.")
+
+    # إذا حدد المستخدم جهة مخصصة لطلب خطي PDF، نولده ونرسله فوراً
+    if custom_entity:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pdf_path = os.path.join(tmpdir, "Talab_Khati_A4.pdf")
+            generate_talab_pdf(custom_entity, pdf_path)
+            send_telegram_document(
+                bot_token,
+                chat_id,
+                pdf_path,
+                f"📄 طلب خطي (A4) جاهز للطباعة: {custom_entity}",
+            )
 
     seen = load_seen()
     total_found = 0
@@ -201,32 +366,53 @@ def main():
                 print(f"خطأ أثناء الفحص ({query}): {e}")
 
     sent_count = 0
-    for entry in new_entries:
-        safe_title = re.sub(r"[<>]", "", entry["title"])
-        msg = (
-            f"{entry['source']}\n"
-            f"🎯 <b>التخصص:</b> {entry['specialty']}\n\n"
-            f"📝 <b>العنوان:</b> {safe_title}\n"
-            f"🗓️ <b>التاريخ:</b> {entry['pubDate'] or 'غير محدد'}\n"
-            f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>"
-        )
-        if send_telegram_message(bot_token, chat_id, msg):
-            sent_count += 1
-            time.sleep(0.2)
-        else:
-            seen.discard(entry["uid"])
+    pdf_sent_count = 0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for entry in new_entries:
+            safe_title = re.sub(r"[<>]", "", entry["title"])
+            ai_note = ai_enrich_title(safe_title, gemini_key)
+            ai_block = f"\n🤖 <b>تحليل AI:</b> {re.sub(r'[<>]', '', ai_note)}" if ai_note else ""
+
+            msg = (
+                f"{entry['source']}\n"
+                f"🎯 <b>التخصص:</b> {entry['specialty']}{ai_block}\n\n"
+                f"📝 <b>العنوان:</b> {safe_title}\n"
+                f"🗓️ <b>التاريخ:</b> {entry['pubDate'] or 'غير محدد'}\n"
+                f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>"
+            )
+            if send_telegram_message(bot_token, chat_id, msg):
+                sent_count += 1
+                time.sleep(0.2)
+
+                # إذا كان إعلان تقني من الدرجة الثالثة، نولد ملف طلب خطي PDF ونرسله معه
+                if "تقني" in safe_title or "technicien" in safe_title.lower():
+                    short_slug = re.sub(r"[^A-Za-z0-9]+", "_", safe_title[:30]).strip("_") or "Concours"
+                    pdf_path = os.path.join(tmpdir, f"Talab_{short_slug}.pdf")
+                    generate_talab_pdf(safe_title[:120], pdf_path)
+                    if send_telegram_document(
+                        bot_token,
+                        chat_id,
+                        pdf_path,
+                        f"📄 نموذج طلب خطي (A4) مقترح: {safe_title[:90]}",
+                    ):
+                        pdf_sent_count += 1
+                        time.sleep(0.2)
+            else:
+                seen.discard(entry["uid"])
 
     save_seen(seen)
     elapsed = round(time.time() - start_time, 2)
 
     summary = (
-        "⚡ <b>تقرير الفحص الكامل (المصادر الثلاثة)</b>\n"
+        "⚡ <b>تقرير الفحص الشامل (المصادر الثلاثة)</b>\n"
         f"• النتائج المجلوبة: {total_found}\n"
         f"• إشعارات جديدة مرسلة: {sent_count}\n"
+        f"• ملفات طلب خطي PDF مرسلة: {pdf_sent_count}\n"
         f"• مدة التنفيذ: {elapsed}s"
     )
     send_telegram_message(bot_token, chat_id, summary)
-    print(f"تم الفحص في {elapsed}s. المرسل: {sent_count}")
+    print(f"تم الفحص في {elapsed}s. المرسل: {sent_count}, PDF: {pdf_sent_count}")
 
 
 if __name__ == "__main__":
