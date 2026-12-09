@@ -9,24 +9,68 @@ import urllib.request
 from xml.etree import ElementTree
 
 STATE_FILE = "seen_concours.json"
-
-# شحال من يوم للخلف بغيتي يقبل (مثلاً 14 يوم)
 MAX_AGE_DAYS = 14
 
-KEYWORDS = [
-    "تقني من الدرجة الثالثة",
+# كلمات التخصصات المعلوماتية
+TECH_SPECIALTIES = [
     "التنمية المعلوماتية",
     "تطوير المعلوميات",
     "الإعلاميات",
-    "technicien 3ème grade",
+    "المعلوميات",
+    "الشبكات",
     "développement informatique",
+    "informatique",
+    "développeur",
+    "developer",
+    "software",
+    "full stack",
+    "fullstack",
+    "réseaux",
+    "data",
+    "it ",
 ]
 
-# زدنا when:14d باش جوجل يركز على الجديد فآخر 14 يوم
+# كلمات كاتدل على أن المباراة باقي ما بداش التسجيل ديالها أو إعلان قبلي
+NOT_YET_OPEN_HINTS = [
+    "قريباً",
+    "قريب",
+    "مرتقب",
+    "مقبلة",
+    "مشروع قرار",
+    "إعلان عن تنظيم",
+    "برمجة",
+    "تعتزم",
+    "à venir",
+    "prochainement",
+    "bientôt",
+]
+
+# كلمات كاتدل على شركات / القطاع الخاص
+COMPANY_HINTS = [
+    "شركة",
+    "مقاولة",
+    "société",
+    "recrute",
+    "recrutement",
+    "offre d'emploi",
+    "emploi",
+    "stage",
+    "cdi",
+    "cdd",
+    "développeur",
+    "developer",
+    "full stack",
+]
+
 SEARCH_QUERIES = [
-    '"تقني من الدرجة الثالثة" ("الإعلاميات" OR "التنمية المعلوماتية" OR "تطوير المعلوميات") المغرب when:14d',
-    '"مباراة لتوظيف تقني من الدرجة الثالثة" ("المعلوميات" OR "الشبكات") when:14d',
+    # 1. مباريات تقني من الدرجة الثالثة (تخصص معلوميات / إعلاميات)
+    '"تقني من الدرجة الثالثة" ("الإعلاميات" OR "التنمية المعلوماتية" OR "تطوير المعلوميات" OR "المعلوميات") المغرب when:14d',
     'site:emploi-public.ma "تقني من الدرجة الثالثة" when:14d',
+    # 2. مباريات باقي ما بداش / إعلانات قبلية
+    '"تقني من الدرجة الثالثة" ("قريباً" OR "مرتقب" OR "إعلان عن تنظيم" OR "تعتزم") المغرب when:14d',
+    # 3. مناصب جديدة في شركات المعلوميات بالمغرب
+    '("développeur" OR "développement informatique" OR "technicien informatique") ("recrute" OR "emploi" OR "maroc" OR "casablanca" OR "rabat" OR "tanger") when:14d',
+    '"مطلوب" ("مطور" OR "مبرمج" OR "تقني معلوميات") المغرب when:14d',
 ]
 
 
@@ -40,11 +84,6 @@ def load_seen():
 def save_seen(seen_set):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(list(seen_set)), f, ensure_ascii=False, indent=2)
-
-
-def matches_keywords(text):
-    text_clean = text.lower()
-    return any(kw.lower() in text_clean for kw in KEYWORDS)
 
 
 def is_recent(pub_date_str, max_days=MAX_AGE_DAYS):
@@ -61,12 +100,66 @@ def is_recent(pub_date_str, max_days=MAX_AGE_DAYS):
         return False
 
 
+def detect_specialty(text):
+    t = text.lower()
+    found = []
+    mapping = [
+        ("التنمية المعلوماتية", "التنمية المعلوماتية"),
+        ("تطوير المعلوميات", "تطوير المعلوميات"),
+        ("الإعلاميات", "الإعلاميات"),
+        ("المعلوميات", "المعلوميات"),
+        ("الشبكات", "الشبكات"),
+        ("développement informatique", "Développement Informatique"),
+        ("développeur", "Développeur"),
+        ("developer", "Developer"),
+        ("full stack", "Full Stack"),
+        ("réseaux", "Réseaux"),
+        ("data", "Data"),
+        ("informatique", "Informatique"),
+    ]
+    for needle, label in mapping:
+        if needle in t and label not in found:
+            found.append(label)
+    return " / ".join(found) if found else "معلوميات / تقني"
+
+
+def classify_item(title, query):
+    t = title.lower()
+    q = query.lower()
+
+    has_tech = any(k.lower() in t for k in TECH_SPECIALTIES) or (
+        "تقني من الدرجة الثالثة" in title
+    )
+    if not has_tech and "emploi-public.ma" not in q:
+        return None
+
+    is_not_yet_open = any(k.lower() in t for k in NOT_YET_OPEN_HINTS)
+    is_company = (
+        any(k.lower() in t for k in COMPANY_HINTS)
+        and "تقني من الدرجة الثالثة" not in title
+        and "emploi-public.ma" not in q
+    )
+
+    if is_company:
+        category = "💼 شركة معلوميات (قطاع خاص)"
+        status = "🟢 عرض جديد (تحقق من رابط الشركة)"
+    elif is_not_yet_open:
+        category = "🏛️ مباراة عمومية (تقني 3)"
+        status = "⏳ باقي ما بداش / إعلان قبلي"
+    else:
+        category = "🏛️ مباراة عمومية (تقني 3)"
+        status = "🟢 مفتوح للتسجيل (تحقق من آخر أجل)"
+
+    specialty = detect_specialty(title)
+    return category, specialty, status
+
+
 def fetch_rss_items(query):
     encoded_q = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitor/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitor/2.0)"},
     )
     with urllib.request.urlopen(req, timeout=25) as resp:
         xml_data = resp.read()
@@ -118,7 +211,7 @@ def main():
         raise ValueError("خاصك تضيف TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID فـ Secrets.")
 
     seen = load_seen()
-    new_items = []
+    new_notifications = []
 
     for query in SEARCH_QUERIES:
         try:
@@ -129,26 +222,42 @@ def main():
                     continue
                 if not is_recent(item["pubDate"], MAX_AGE_DAYS):
                     continue
-                if matches_keywords(item["title"]) or "emploi-public.ma" in query:
-                    seen.add(uid)
-                    new_items.append(item)
+
+                classified = classify_item(item["title"], query)
+                if not classified:
+                    continue
+
+                category, specialty, status = classified
+                seen.add(uid)
+                new_notifications.append(
+                    {
+                        "title": item["title"],
+                        "link": item["link"],
+                        "pubDate": item["pubDate"],
+                        "category": category,
+                        "specialty": specialty,
+                        "status": status,
+                    }
+                )
         except Exception as e:
             print(f"خطأ أثناء الفحص ({query}): {e}")
 
     sent_count = 0
-    for item in new_items:
-        safe_title = re.sub(r"[<>]", "", item["title"])
+    for entry in new_notifications:
+        safe_title = re.sub(r"[<>]", "", entry["title"])
         msg = (
-            "🆕 <b>مباراة جديدة (آخر 14 يوم - تقني من الدرجة الثالثة)</b>\n\n"
-            f"📌 <b>العنوان:</b> {safe_title}\n"
-            f"🗓️ <b>تاريخ النشر:</b> {item['pubDate']}\n"
-            f"🔗 <a href=\"{item['link']}\">رابط الإعلان</a>"
+            f"{entry['category']}\n"
+            f"🎯 <b>التخصص:</b> {entry['specialty']}\n"
+            f"📌 <b>الحالة:</b> {entry['status']}\n\n"
+            f"📝 <b>العنوان:</b> {safe_title}\n"
+            f"🗓️ <b>تاريخ النشر:</b> {entry['pubDate']}\n"
+            f"🔗 <a href=\"{entry['link']}\">فتح الرابط</a>"
         )
         if send_telegram_message(bot_token, chat_id, msg):
             sent_count += 1
             time.sleep(0.5)
         else:
-            seen.discard(item["link"])
+            seen.discard(entry["link"])
 
     save_seen(seen)
     print(f"تم الفحص. عدد الإشعارات الجديدة المرسلة: {sent_count}")
