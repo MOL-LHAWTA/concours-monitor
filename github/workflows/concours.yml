@@ -20,20 +20,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install PDF & AI dependencies
-        run: pip install --quiet reportlab google-genai
+      - name: Install AI dependency
+        run: pip install --quiet google-genai
 
       - name: Run monitor script
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CUSTOM_TALAB_ENTITY: ${{ secrets.CUSTOM_TALAB_ENTITY }}
-          APPLICANT_NAME: ${{ secrets.APPLICANT_NAME }}
-          APPLICANT_CIN: ${{ secrets.APPLICANT_CIN }}
-          APPLICANT_ADDRESS: ${{ secrets.APPLICANT_ADDRESS }}
-          APPLICANT_PHONE: ${{ secrets.APPLICANT_PHONE }}
-          APPLICANT_DIPLOMA: ${{ secrets.APPLICANT_DIPLOMA }}
         run: python monitor_concours.py
 
       - name: Save seen concours state
