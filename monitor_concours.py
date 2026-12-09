@@ -1,13 +1,18 @@
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
 from xml.etree import ElementTree
 
 STATE_FILE = "seen_concours.json"
 
-# الكلمات المفتاحية لي كنقلبوا عليها
+# شحال من يوم للخلف بغيتي يقبل (مثلاً 14 يوم)
+MAX_AGE_DAYS = 14
+
 KEYWORDS = [
     "تقني من الدرجة الثالثة",
     "التنمية المعلوماتية",
@@ -17,11 +22,11 @@ KEYWORDS = [
     "développement informatique",
 ]
 
-# مصادر البحث (عبر Google News RSS كمصدر مرن وسريع)
+# زدنا when:14d باش جوجل يركز على الجديد فآخر 14 يوم
 SEARCH_QUERIES = [
-    '"تقني من الدرجة الثالثة" ("الإعلاميات" OR "التنمية المعلوماتية" OR "تطوير المعلوميات") المغرب',
-    '"مباراة لتوظيف تقني من الدرجة الثالثة" "المعلوميات" OR "الشبكات"',
-    'site:emploi-public.ma "تقني من الدرجة الثالثة"',
+    '"تقني من الدرجة الثالثة" ("الإعلاميات" OR "التنمية المعلوماتية" OR "تطوير المعلوميات") المغرب when:14d',
+    '"مباراة لتوظيف تقني من الدرجة الثالثة" ("المعلوميات" OR "الشبكات") when:14d',
+    'site:emploi-public.ma "تقني من الدرجة الثالثة" when:14d',
 ]
 
 
@@ -42,6 +47,20 @@ def matches_keywords(text):
     return any(kw.lower() in text_clean for kw in KEYWORDS)
 
 
+def is_recent(pub_date_str, max_days=MAX_AGE_DAYS):
+    if not pub_date_str:
+        return False
+    try:
+        dt = parsedate_to_datetime(pub_date_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        age_days = (now - dt).total_seconds() / 86400.0
+        return age_days <= max_days
+    except Exception:
+        return False
+
+
 def fetch_rss_items(query):
     encoded_q = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
@@ -49,7 +68,7 @@ def fetch_rss_items(query):
         url,
         headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitor/1.0)"},
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=25) as resp:
         xml_data = resp.read()
 
     root = ElementTree.fromstring(xml_data)
@@ -63,7 +82,7 @@ def fetch_rss_items(query):
     return items
 
 
-def send_telegram_message(token, chat_id, message):
+def send_telegram_message(token, chat_id, message, retries=4):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = urllib.parse.urlencode(
         {
@@ -74,9 +93,21 @@ def send_telegram_message(token, chat_id, message):
         }
     ).encode("utf-8")
 
-    req = urllib.request.Request(url, data=payload, method="POST")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.status == 200
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                method="POST",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return resp.status == 200
+        except Exception as e:
+            print(f"محاولة {attempt}/{retries} فاشلة لإرسال رسالة Telegram: {e}")
+            if attempt < retries:
+                time.sleep(2 * attempt)
+    return False
 
 
 def main():
@@ -96,24 +127,31 @@ def main():
                 uid = item["link"]
                 if uid in seen:
                     continue
+                if not is_recent(item["pubDate"], MAX_AGE_DAYS):
+                    continue
                 if matches_keywords(item["title"]) or "emploi-public.ma" in query:
                     seen.add(uid)
                     new_items.append(item)
         except Exception as e:
             print(f"خطأ أثناء الفحص ({query}): {e}")
 
+    sent_count = 0
     for item in new_items:
         safe_title = re.sub(r"[<>]", "", item["title"])
         msg = (
-            "📢 <b>مباراة محتملة جديدة (تقني من الدرجة الثالثة)</b>\n\n"
+            "🆕 <b>مباراة جديدة (آخر 14 يوم - تقني من الدرجة الثالثة)</b>\n\n"
             f"📌 <b>العنوان:</b> {safe_title}\n"
-            f"🗓️ <b>التاريخ:</b> {item['pubDate'] or 'غير محدد'}\n"
+            f"🗓️ <b>تاريخ النشر:</b> {item['pubDate']}\n"
             f"🔗 <a href=\"{item['link']}\">رابط الإعلان</a>"
         )
-        send_telegram_message(bot_token, chat_id, msg)
+        if send_telegram_message(bot_token, chat_id, msg):
+            sent_count += 1
+            time.sleep(0.5)
+        else:
+            seen.discard(item["link"])
 
     save_seen(seen)
-    print(f"تم الفحص. عدد الإشعارات الجديدة المرسلة: {len(new_items)}")
+    print(f"تم الفحص. عدد الإشعارات الجديدة المرسلة: {sent_count}")
 
 
 if __name__ == "__main__":
