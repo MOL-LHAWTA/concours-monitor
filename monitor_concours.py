@@ -108,7 +108,7 @@ def detect_source_label(query):
     return "📌 مصدر رسمي"
 
 
-def def ask_gemini_rest(prompt, api_key):
+def ask_gemini_rest(prompt, api_key):
     if not api_key:
         return "⚠️ خاصك تزيد GEMINI_API_KEY فـ Secrets."
 
