@@ -134,7 +134,7 @@ def fetch_rss_items(query):
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorAI/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorAI/2.0)"},
     )
     with urllib.request.urlopen(req, timeout=18) as resp:
         xml_data = resp.read()
@@ -232,15 +232,26 @@ def main():
         ai_summary = ai_analyze_item(
             safe_title, entry["source"], entry["specialty"], gemini_key
         )
-        ai_section = f"\n🤖 <b>تحليل الذكاء الاصطناعي:</b>\n{ai_summary}" if ai_summary else ""
 
-        msg = (
-            f"{entry['source']}\n"
-            f"🎯 <b>التخصص:</b> {entry['specialty']}{ai_section}\n\n"
-            f"📝 <b>العنوان:</b> {safe_title}\n"
-            f"🗓️ <b>التاريخ:</b> {entry['pubDate'] or 'غير محدد'}\n"
-            f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>"
-        )
+        lines = [
+            "━━━━━━━━━━━━━━━━━━━━━━",
+            f"<b>{entry['source']}</b>",
+            f"🎯 <b>التخصص:</b> <code>{entry['specialty']}</code>",
+        ]
+        if entry["pubDate"]:
+            lines.append(f"🗓️ <b>التاريخ:</b> {entry['pubDate']}")
+        lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+        lines.append(f"📌 <b>الإعلان:</b>\n{safe_title}")
+
+        if ai_summary:
+            lines.append("")
+            lines.append(f"✨ <b>قراءة AI:</b>\n<i>{ai_summary}</i>")
+
+        lines.append("")
+        lines.append(f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>")
+        lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+
+        msg = "\n".join(lines)
         if send_telegram_message(bot_token, chat_id, msg):
             sent_count += 1
             time.sleep(0.2)
@@ -249,13 +260,17 @@ def main():
 
     save_seen(seen)
     elapsed = round(time.time() - start_time, 2)
+    ai_status = "مفعل ✅" if gemini_key else "غير مضاف"
 
     summary = (
-        "⚡ <b>تقرير الفحص الذكي (المصادر الثلاثة)</b>\n"
-        f"• النتائج المجلوبة: {total_found}\n"
-        f"• إشعارات جديدة مرسلة: {sent_count}\n"
-        f"• الذكاء الاصطناعي: {'مفعل ✅' if gemini_key else 'غير مضاف (اختياري)'}\n"
-        f"• مدة التنفيذ: {elapsed}s"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🚀 <b>تقرير الفحص — Concours Monitor</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔎 <b>النتائج المجلوبة:</b> <code>{total_found}</code>\n"
+        f"📩 <b>إشعارات جديدة:</b> <code>{sent_count}</code>\n"
+        f"✨ <b>الذكاء الاصطناعي:</b> {ai_status}\n"
+        f"⏱️ <b>مدة التنفيذ:</b> <code>{elapsed}s</code>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━"
     )
     send_telegram_message(bot_token, chat_id, summary)
     print(f"تم الفحص في {elapsed}s. المرسل: {sent_count}")
