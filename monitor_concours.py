@@ -44,29 +44,23 @@ def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                if not content:
-                    return {"seen": [], "last_update_id": 0}
-                data = json.loads(content)
+                raw = f.read().strip()
+                if not raw:
+                    return set(), 0
+                data = json.loads(raw)
                 if isinstance(data, list):
-                    return {"seen": data, "last_update_id": 0}
+                    return set(data), 0
                 if isinstance(data, dict):
-                    return {
-                        "seen": data.get("seen", []),
-                        "last_update_id": data.get("last_update_id", 0),
-                    }
-        except Exception:
-            pass
-    return {"seen": [], "last_update_id": 0}
+                    return set(data.get("seen", [])), int(data.get("last_update_id", 0))
+        except Exception as e:
+            print(f"تنبيه تحميل الحالة: {e}")
+    return set(), 0
 
 
 def save_state(seen_set, last_update_id):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(
-            {
-                "seen": sorted(list(seen_set)),
-                "last_update_id": last_update_id,
-            },
+            {"seen": sorted(list(seen_set)), "last_update_id": last_update_id},
             f,
             ensure_ascii=False,
             indent=2,
@@ -114,85 +108,110 @@ def detect_source_label(query):
     return "📌 مصدر رسمي"
 
 
-def ask_gemini(prompt, api_key):
-    if not api_key:
-        return "⚠️ خاصك تزيد GEMINI_API_KEY فـ GitHub Secrets باش نقدر نجاوبك."
-    try:
-        from google import genai
-
-        client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
-        text = (resp.text or "").strip()
-        return re.sub(r"[<>]", "", text) if text else "ما قدرتش نولد جواب دابا."
-    except Exception as e:
-        return f"⚠️ خطأ من الذكاء الاصطناعي: {e}"
-
-
-def ai_analyze_item(title, source, specialty, api_key):
+def ask_gemini_rest(prompt, api_key):
     if not api_key:
         return None
-    prompt = (
-        "أنت مساعد ذكي مختصر. حلل هذا الإعلان في سطرين فقط بالعربية:\n"
-        f"- المصدر: {source}\n"
-        f"- التخصص الأولي: {specialty}\n"
-        f"- العنوان: {title}\n"
-        "حدد: 1) النوع (مباراة عمومية تقني 3 أو عرض شغل شركة) 2) هل يبدو حديثاً/مفتوحاً أو يحتاج تحققاً من الرابط."
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash:generateContent?key={urllib.parse.quote(api_key)}"
     )
-    res = ask_gemini(prompt, api_key)
-    return None if res.startswith("⚠️") else res
-
-
-def fetch_telegram_updates(token, offset):
-    url = f"https://api.telegram.org/bot{token}/getUpdates?offset={offset}&timeout=5"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    payload = json.dumps(
+        {"contents": [{"parts": [{"text": prompt}]}]}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if data.get("ok"):
-                return data.get("result", [])
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+            candidates = res_data.get("candidates") or []
+            if candidates:
+                parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                txt = "".join(p.get("text", "") for p in parts).strip()
+                if txt:
+                    return re.sub(r"[<>]", "", txt)[:1800]
     except Exception as e:
-        print(f"خطأ في جلب رسائل Telegram: {e}")
-    return []
+        print(f"خطأ Gemini REST: {e}")
+    return None
 
 
-def handle_user_chat(bot_token, target_chat_id, gemini_key, last_update_id):
-    """قراءة الرسائل التي أرسلها المستخدم للبوت والرد عليها بـ Gemini AI."""
-    updates = fetch_telegram_updates(bot_token, last_update_id + 1)
+def send_telegram_message(token, chat_id, message, retries=3):
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = urllib.parse.urlencode(
+        {
+            "chat_id": chat_id,
+            "text": message[:4000],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": "false",
+        }
+    ).encode("utf-8")
+
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                method="POST",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status == 200
+        except Exception as e:
+            print(f"محاولة إرسال {attempt}/{retries} فاشلة: {e}")
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    return False
+
+
+def reply_to_user_messages(token, target_chat_id, gemini_key, last_update_id):
+    url = f"https://api.telegram.org/bot{token}/getUpdates?offset={last_update_id + 1}&timeout=3"
     max_id = last_update_id
     replied = 0
 
-    for upd in updates:
-        upd_id = upd.get("update_id", 0)
-        if upd_id > max_id:
-            max_id = upd_id
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if not data.get("ok"):
+                return max_id, replied
 
-        msg = upd.get("message") or {}
-        chat = msg.get("chat") or {}
-        chat_id = str(chat.get("id", ""))
-        text = (msg.get("text") or "").strip()
+            for upd in data.get("result", []):
+                uid = int(upd.get("update_id", 0))
+                if uid > max_id:
+                    max_id = uid
 
-        if not text or chat_id != str(target_chat_id):
-            continue
+                msg = upd.get("message") or {}
+                chat = msg.get("chat") or {}
+                cid = str(chat.get("id", ""))
+                txt = (msg.get("text") or "").strip()
 
-        system_prompt = (
-            "أنت مساعد ذكي شخصي لمترشح مغربي يبحث عن مباريات تقني من الدرجة الثالثة "
-            "ووظائف التطوير المعلوماتي. أجب بالدارجة المغربية أو العربية الواضحة وبشكل عملي ومباشر:\n\n"
-            f"سؤال المستخدم: {text}"
-        )
-        reply = ask_gemini(system_prompt, gemini_key)
-        formatted_reply = (
-            "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🤖 <b>جواب الذكاء الاصطناعي</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{reply}\n"
-            "━━━━━━━━━━━━━━━━━━━━━━"
-        )
-        if send_telegram_message(bot_token, target_chat_id, formatted_reply):
-            replied += 1
-            time.sleep(0.3)
+                if not txt or cid != str(target_chat_id):
+                    continue
+
+                if not gemini_key:
+                    ans = "⚠️ زيد GEMINI_API_KEY فـ Secrets باش نقدر نجاوبك بالذكاء الاصطناعي."
+                else:
+                    ans = ask_gemini_rest(
+                        "أجب باختصار ووضوح بالدارجة أو العربية لمترشح مغربي يبحث عن مباريات تقني الدرجة 3 ووظائف التطوير:\n"
+                        + txt,
+                        gemini_key,
+                    ) or "ما قدرتش نجاوب دابا، عاود جرب من بعد."
+
+                formatted = (
+                    "━━━━━━━━━━━━━━━━━━━━━━\n"
+                    "🤖 <b>جواب AI</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"{ans}\n"
+                    "━━━━━━━━━━━━━━━━━━━━━━"
+                )
+                if send_telegram_message(token, target_chat_id, formatted):
+                    replied += 1
+                    time.sleep(0.3)
+    except Exception as e:
+        print(f"خطأ قراءة رسائل Telegram: {e}")
 
     return max_id, replied
 
@@ -202,7 +221,7 @@ def fetch_rss_items(query):
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorAI/3.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitor/10.0)"},
     )
     with urllib.request.urlopen(req, timeout=18) as resp:
         xml_data = resp.read()
@@ -225,34 +244,6 @@ def fetch_rss_items(query):
     return items
 
 
-def send_telegram_message(token, chat_id, message, retries=3):
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = urllib.parse.urlencode(
-        {
-            "chat_id": chat_id,
-            "text": message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "false",
-        }
-    ).encode("utf-8")
-
-    for attempt in range(1, retries + 1):
-        try:
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                method="POST",
-                headers={"User-Agent": "Mozilla/5.0"},
-            )
-            with urllib.request.urlopen(req, timeout=18) as resp:
-                return resp.status == 200
-        except Exception as e:
-            print(f"محاولة {attempt}/{retries} فاشلة: {e}")
-            if attempt < retries:
-                time.sleep(1.5 * attempt)
-    return False
-
-
 def main():
     start_time = time.time()
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -262,16 +253,11 @@ def main():
     if not bot_token or not chat_id:
         raise ValueError("خاصك تضيف TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID فـ Secrets.")
 
-    state = load_state()
-    seen = set(state["seen"])
-    last_update_id = state["last_update_id"]
-
-    # 1. الرد على أي رسائل أرسلتها للبوت في Telegram
-    last_update_id, chat_replies = handle_user_chat(
+    seen, last_update_id = load_state()
+    last_update_id, chat_replies = reply_to_user_messages(
         bot_token, chat_id, gemini_key, last_update_id
     )
 
-    # 2. البحث عن المباريات وعروض الشغل الجديدة
     total_found = 0
     new_entries = []
 
@@ -306,9 +292,12 @@ def main():
     sent_count = 0
     for entry in new_entries:
         safe_title = re.sub(r"[<>]", "", entry["title"])
-        ai_summary = ai_analyze_item(
-            safe_title, entry["source"], entry["specialty"], gemini_key
-        )
+        ai_note = None
+        if gemini_key:
+            ai_note = ask_gemini_rest(
+                f"لخص في سطر واحد: واش هاد الإعلان مباراة تقني 3 ولا عرض شركة، وشنو التخصص؟ العنوان: {safe_title}",
+                gemini_key,
+            )
 
         lines = [
             "━━━━━━━━━━━━━━━━━━━━━━",
@@ -319,17 +308,14 @@ def main():
             lines.append(f"🗓️ <b>التاريخ:</b> {entry['pubDate']}")
         lines.append("━━━━━━━━━━━━━━━━━━━━━━")
         lines.append(f"📌 <b>الإعلان:</b>\n{safe_title}")
-
-        if ai_summary:
+        if ai_note:
             lines.append("")
-            lines.append(f"✨ <b>قراءة AI:</b>\n<i>{ai_summary}</i>")
-
+            lines.append(f"✨ <b>قراءة AI:</b>\n<i>{ai_note}</i>")
         lines.append("")
         lines.append(f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>")
         lines.append("━━━━━━━━━━━━━━━━━━━━━━")
 
-        msg = "\n".join(lines)
-        if send_telegram_message(bot_token, chat_id, msg):
+        if send_telegram_message(bot_token, chat_id, "\n".join(lines)):
             sent_count += 1
             time.sleep(0.2)
         else:
@@ -337,7 +323,6 @@ def main():
 
     save_state(seen, last_update_id)
     elapsed = round(time.time() - start_time, 2)
-    ai_status = "مفعل ✅" if gemini_key else "غير مضاف"
 
     summary = (
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -345,13 +330,12 @@ def main():
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"🔎 <b>النتائج المجلوبة:</b> <code>{total_found}</code>\n"
         f"📩 <b>إشعارات جديدة:</b> <code>{sent_count}</code>\n"
-        f"💬 <b>ردود AI على رسائلك:</b> <code>{chat_replies}</code>\n"
-        f"✨ <b>الذكاء الاصطناعي:</b> {ai_status}\n"
-        f"⏱️ <b>مدة التنفيذ:</b> <code>{elapsed}s</code>\n"
+        f"💬 <b>ردود AI:</b> <code>{chat_replies}</code>\n"
+        f"⏱️ <b>المدة:</b> <code>{elapsed}s</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━"
     )
     send_telegram_message(bot_token, chat_id, summary)
-    print(f"تم الفحص في {elapsed}s. المرسل: {sent_count}, ردود الشات: {chat_replies}")
+    print(f"تم في {elapsed}s | المرسل: {sent_count} | ردود: {chat_replies}")
 
 
 if __name__ == "__main__":
