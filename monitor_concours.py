@@ -14,33 +14,14 @@ MAX_AGE_DAYS = 21
 
 OLD_YEAR_MARKERS = ["2020", "2021", "2022", "2023", "2024", "2025"]
 
-NOT_YET_OPEN_HINTS = [
-    "قريباً",
-    "قريب",
-    "مرتقب",
-    "مقبلة",
-    "مشروع قرار",
-    "إعلان عن تنظيم",
-    "تعتزم",
-    "à venir",
-    "prochainement",
-    "bientôt",
-]
-
-COMPANY_HINTS = [
-    "شركة",
-    "مقاولة",
-    "société",
-    "recrute",
-    "recrutement",
-    "offre d'emploi",
-    "emploi",
-    "stage",
-    "cdi",
-    "cdd",
-    "développeur",
-    "developer",
-    "full stack",
+# المصادر الثلاثة الحصرية فقط
+SEARCH_QUERIES = [
+    # 1. بوابة التشغيل العمومي
+    'site:emploi-public.ma ("تقني من الدرجة الثالثة" OR "technicien 3ème grade" OR "مباراة") when:21d',
+    # 2. البوابة الرسمية للجماعات الترابية
+    'site:collectivites-territoriales.gov.ma ("تقني من الدرجة الثالثة" OR "مباراة" OR "تقني") when:21d',
+    # 3. Indeed المغرب (تطوير معلوميات)
+    'site:ma.indeed.com ("développeur" OR "développement informatique" OR "web developer" OR "fullstack") when:21d',
 ]
 
 SPECIALTY_HINTS = [
@@ -51,20 +32,10 @@ SPECIALTY_HINTS = [
     ("الشبكات", "الشبكات"),
     ("développement informatique", "Développement Informatique"),
     ("développeur", "Développeur"),
-    ("developer", "Developer"),
+    ("web developer", "Web Developer"),
+    ("fullstack", "Full Stack"),
     ("full stack", "Full Stack"),
-    ("réseaux", "Réseaux"),
     ("informatique", "Informatique"),
-    ("ميكانيك", "الميكانيك"),
-    ("كهرباء", "الكهرباء"),
-]
-
-SEARCH_QUERIES = [
-    "تقني من الدرجة الثالثة المغرب when:21d",
-    "مباراة لتوظيف تقني من الدرجة الثالثة when:21d",
-    "site:emploi-public.ma تقني when:21d",
-    "technicien 3eme grade maroc when:21d",
-    "recrutement developpeur informatique maroc when:21d",
 ]
 
 
@@ -77,8 +48,7 @@ def load_seen():
                     return set()
                 data = json.loads(content)
                 return set(data) if isinstance(data, list) else set()
-        except Exception as e:
-            print(f"تنبيه قراءة {STATE_FILE}: {e}")
+        except Exception:
             return set()
     return set()
 
@@ -118,31 +88,15 @@ def detect_specialty(title):
     return " / ".join(found) if found else "حسب الإعلان"
 
 
-def classify_entry(title, query):
-    t = title.lower()
+def detect_source_label(query):
     q = query.lower()
-
-    is_not_yet_open = any(k.lower() in t for k in NOT_YET_OPEN_HINTS)
-    is_company = (
-        any(k.lower() in t for k in COMPANY_HINTS)
-        and "تقني من الدرجة الثالثة" not in title
-        and "3eme grade" not in t
-        and "3ème grade" not in t
-        and "emploi-public.ma" not in q
-    )
-
-    if is_company:
-        category = "💼 عرض شغل / شركة معلوميات"
-        status = "🟢 جديد (تحقق من رابط الشركة)"
-    elif is_not_yet_open:
-        category = "🏛️ مباراة عمومية (تقني 3)"
-        status = "⏳ باقي ما بداش / إعلان قبلي"
-    else:
-        category = "🏛️ مباراة عمومية (تقني 3)"
-        status = "🟢 مفتوح للتسجيل (تحقق من آخر أجل)"
-
-    specialty = detect_specialty(title)
-    return category, specialty, status
+    if "emploi-public.ma" in q:
+        return "🏛️ بوابة التشغيل العمومي (emploi-public.ma)"
+    if "collectivites-territoriales.gov.ma" in q:
+        return "🏢 بوابة الجماعات الترابية (collectivites-territoriales)"
+    if "indeed.com" in q:
+        return "💼 Indeed المغرب (تطوير معلوميات)"
+    return "📌 مصدر رسمي"
 
 
 def fetch_rss_items(query):
@@ -150,7 +104,7 @@ def fetch_rss_items(query):
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ar&gl=MA&ceid=MA:ar"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/6.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; ConcoursMonitorPro/7.0)"},
     )
     with urllib.request.urlopen(req, timeout=18) as resp:
         xml_data = resp.read()
@@ -213,7 +167,6 @@ def main():
     total_found = 0
     new_entries = []
 
-    # تنفيذ البحث بالتوازي لتسريع العملية
     with ThreadPoolExecutor(max_workers=len(SEARCH_QUERIES)) as executor:
         future_map = {executor.submit(fetch_rss_items, q): q for q in SEARCH_QUERIES}
         for future in as_completed(future_map):
@@ -228,9 +181,6 @@ def main():
                     if not is_recent_21_days(item["pubDate"], item["title"], MAX_AGE_DAYS):
                         continue
 
-                    category, specialty, status = classify_entry(
-                        item["title"], item["query"]
-                    )
                     seen.add(uid)
                     new_entries.append(
                         {
@@ -238,9 +188,8 @@ def main():
                             "title": item["title"],
                             "link": item["link"],
                             "pubDate": item["pubDate"],
-                            "category": category,
-                            "specialty": specialty,
-                            "status": status,
+                            "source": detect_source_label(item["query"]),
+                            "specialty": detect_specialty(item["title"]),
                         }
                     )
             except Exception as e:
@@ -250,12 +199,11 @@ def main():
     for entry in new_entries:
         safe_title = re.sub(r"[<>]", "", entry["title"])
         msg = (
-            f"{entry['category']}\n"
-            f"🎯 <b>التخصص:</b> {entry['specialty']}\n"
-            f"📌 <b>الحالة:</b> {entry['status']}\n\n"
+            f"{entry['source']}\n"
+            f"🎯 <b>التخصص:</b> {entry['specialty']}\n\n"
             f"📝 <b>العنوان:</b> {safe_title}\n"
             f"🗓️ <b>التاريخ:</b> {entry['pubDate']}\n"
-            f"🔗 <a href=\"{entry['link']}\">فتح الرابط</a>"
+            f"🔗 <a href=\"{entry['link']}\">فتح الرابط المباشر</a>"
         )
         if send_telegram_message(bot_token, chat_id, msg):
             sent_count += 1
@@ -267,7 +215,7 @@ def main():
     elapsed = round(time.time() - start_time, 2)
 
     summary = (
-        "⚡ <b>تقرير الفحص السريع (آخر 21 يوم)</b>\n"
+        "⚡ <b>تقرير الفحص الحصري (آخر 21 يوم)</b>\n"
         f"• النتائج المجلوبة: {total_found}\n"
         f"• إشعارات جديدة مرسلة: {sent_count}\n"
         f"• مدة التنفيذ: {elapsed}s"
